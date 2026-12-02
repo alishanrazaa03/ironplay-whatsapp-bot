@@ -131,6 +131,13 @@ app.post("/webhooks/shopify", async (req, res) => {
 });
 
 // --- WhatsApp: verify + incoming replies --------------------------------
+app.get("/auth/callback", (req, res) => {
+  // Shopify OAuth redirect lands here during app install.
+  // The authorization code in the URL is exchanged for an access token
+  // by the operator (curl), not stored by this handler.
+  res.status(200).send("Iron Play WhatsApp Bot — OAuth callback received. You can close this tab.");
+});
+
 app.get("/webhooks/whatsapp", (req, res) => {
   const mode = req.query["hub.mode"];
   const token = req.query["hub.verify_token"];
