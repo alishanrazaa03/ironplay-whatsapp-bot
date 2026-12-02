@@ -13,13 +13,29 @@ function normalizePkPhone(raw) {
   return d.length >= 11 && d.startsWith("92") ? d : null;
 }
 
+async function getShopifyToken() {
+  const res = await fetch(`https://${process.env.SHOPIFY_STORE_URL}/admin/oauth/access_token`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      grant_type: "client_credentials",
+      client_id: process.env.SHOPIFY_CLIENT_ID,
+      client_secret: process.env.SHOPIFY_CLIENT_SECRET,
+    }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data.access_token) throw new Error(`Shopify token ${res.status}: ${JSON.stringify(data)}`);
+  return data.access_token;
+}
+
 async function shopify(query, variables) {
+  const token = await getShopifyToken();
   const res = await fetch(
     `https://${process.env.SHOPIFY_STORE_URL}/admin/api/2025-01/graphql.json`,
     {
       method: "POST",
       headers: {
-        "X-Shopify-Access-Token": process.env.SHOPIFY_ADMIN_TOKEN,
+        "X-Shopify-Access-Token": token,
         "Content-Type": "application/json",
       },
       body: JSON.stringify({ query, variables }),
