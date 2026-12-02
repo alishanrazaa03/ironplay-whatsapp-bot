@@ -161,4 +161,7 @@ app.post("/webhooks/whatsapp", async (req, res) => {
   } catch (e) { console.error("[whatsapp] failed:", e.message); }
 });
 
-app.listen(PORT, () => console.log(`ironplay-whatsapp-bot listening on ${PORT}`));
+if (require.main === module) {
+  app.listen(PORT, () => console.log(`ironplay-whatsapp-bot listening on ${PORT}`));
+}
+module.exports = app;
