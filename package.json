@@ -1,0 +1,1 @@
+{"dependencies":{"express":"^4.19.2"},"description":"Iron Play Shopify order confirmation via direct Meta WhatsApp Cloud API — no paid provider.","engines":{"node":">=18"},"main":"server.js","name":"ironplay-whatsapp-bot","scripts":{"check":"node --check server.js && node --check poll-orders.js","start":"node server.js"},"version":"1.0.0"}
