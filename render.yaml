@@ -1,0 +1,23 @@
+services:
+  - type: web
+    name: ironplay-whatsapp-bot
+    env: node
+    buildCommand: npm install
+    startCommand: node server.js
+    envVars:
+      - key: WHATSAPP_TOKEN
+        sync: false
+      - key: WHATSAPP_PHONE_NUMBER_ID
+        sync: false
+      - key: WHATSAPP_TEMPLATE_NAME
+        value: order_confirmation
+      - key: WHATSAPP_TEMPLATE_LANGUAGE
+        value: ur
+      - key: VERIFY_TOKEN
+        sync: false
+      - key: SHOPIFY_STORE_URL
+        value: gmf390-vv.myshopify.com
+      - key: SHOPIFY_ADMIN_TOKEN
+        sync: false
+      - key: SHOPIFY_WEBHOOK_SECRET
+        sync: false
