@@ -71,3 +71,5 @@ Low-budget, direct Meta WhatsApp Cloud API. No paid provider (no Twilio,
 - No reply in 24 hours = do not resend; call the customer yourself.
 - Tokens live only in Render env vars / GitHub Secrets — never in
   code, never in chat.
+
+<!-- redeploy to pick up env vars -->
