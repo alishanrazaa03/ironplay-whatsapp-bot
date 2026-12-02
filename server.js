@@ -7,7 +7,12 @@
 //   PORT, WHATSAPP_TOKEN, WHATSAPP_PHONE_NUMBER_ID, WHATSAPP_TEMPLATE_NAME,
 //   WHATSAPP_TEMPLATE_LANGUAGE, VERIFY_TOKEN,
 //   SHOPIFY_STORE_URL (e.g. gmf390-vv.myshopify.com),
-//   SHOPIFY_ADMIN_TOKEN, SHOPIFY_WEBHOOK_SECRET
+//   SHOPIFY_CLIENT_ID, SHOPIFY_CLIENT_SECRET (Dev Dashboard app credentials),
+//   SHOPIFY_WEBHOOK_SECRET
+// Note: Shopify no longer accepts non-expiring offline tokens for apps
+// created after 1 Dec 2026, so the bot mints a fresh 24h token with the
+// client-credentials grant (SHOPIFY_CLIENT_ID/SECRET) on every Shopify call
+// instead of using a static SHOPIFY_ADMIN_TOKEN.
 const express = require("express");
 const crypto = require("crypto");
 
@@ -24,8 +29,30 @@ function required(name) {
   if (!process.env[name]) console.warn(`[warn] missing env var ${name}`);
 }
 ["WHATSAPP_TOKEN", "WHATSAPP_PHONE_NUMBER_ID", "VERIFY_TOKEN",
- "SHOPIFY_STORE_URL", "SHOPIFY_ADMIN_TOKEN", "SHOPIFY_WEBHOOK_SECRET"]
+ "SHOPIFY_STORE_URL", "SHOPIFY_CLIENT_ID", "SHOPIFY_CLIENT_SECRET", "SHOPIFY_WEBHOOK_SECRET"]
   .forEach(required);
+
+// Shopify Admin API token via client-credentials grant (valid ~24h).
+// Cached in memory and refreshed a few minutes before expiry.
+let shopifyToken = null;
+let shopifyTokenExpiresAt = 0;
+async function getShopifyToken() {
+  if (shopifyToken && Date.now() < shopifyTokenExpiresAt - 5 * 60 * 1000) return shopifyToken;
+  const res = await fetch(`https://${process.env.SHOPIFY_STORE_URL}/admin/oauth/access_token`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      grant_type: "client_credentials",
+      client_id: process.env.SHOPIFY_CLIENT_ID,
+      client_secret: process.env.SHOPIFY_CLIENT_SECRET,
+    }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data.access_token) throw new Error(`Shopify token ${res.status}: ${JSON.stringify(data)}`);
+  shopifyToken = data.access_token;
+  shopifyTokenExpiresAt = Date.now() + (data.expires_in || 86399) * 1000;
+  return shopifyToken;
+}
 
 function normalizePkPhone(raw) {
   if (!raw) return null;
@@ -77,12 +104,13 @@ async function sendWhatsAppTemplate({ to, name, orderName, items, total, currenc
 }
 
 async function tagShopifyOrder(orderId, tags) {
+  const token = await getShopifyToken();
   const res = await fetch(
     `https://${process.env.SHOPIFY_STORE_URL}/admin/api/2025-01/graphql.json`,
     {
       method: "POST",
       headers: {
-        "X-Shopify-Access-Token": process.env.SHOPIFY_ADMIN_TOKEN,
+        "X-Shopify-Access-Token": token,
         "Content-Type": "application/json",
       },
       body: JSON.stringify({
