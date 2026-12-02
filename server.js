@@ -181,11 +181,18 @@ app.post("/webhooks/whatsapp", async (req, res) => {
       for (const change of entry.changes || []) {
         for (const msg of change.value?.messages || []) {
           const from = normalizePkPhone(msg.from);
-          const text = (msg.text?.body || "").trim();
-          if (!from || !/^[12]/.test(text)) continue;
+          // Plain text ("1"/"2") or template quick-reply button taps
+          // ("Yes"/"No" come as interactive.button_reply, not text).
+          const btn = msg.interactive?.button_reply;
+          const text = (msg.text?.body || btn?.title || btn?.id || "").trim();
+          if (!from || !text) continue;
+          const lower = text.toLowerCase();
+          const isYes = lower === "1" || lower === "yes" || lower.startsWith("yes");
+          const isNo = lower === "2" || lower === "no" || lower.startsWith("no");
+          if (!isYes && !isNo) continue;
           const order = lastOrderByPhone.get(from);
           if (!order) { console.log(`[whatsapp] reply ${text} from ${from}: no recent order`); continue; }
-          const confirmed = text.startsWith("1");
+          const confirmed = isYes;
           await tagShopifyOrder(order.id, [
             confirmed ? "whatsapp-confirmed" : "whatsapp-cancelled",
           ]);
