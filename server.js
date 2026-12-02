@@ -1,0 +1,164 @@
+// Iron Play — WhatsApp order-confirmation bot
+// Direct Meta WhatsApp Cloud API only. No paid provider (no Twilio / 360dialog).
+// Flow: Shopify orders/create webhook -> WhatsApp utility template to customer
+//       Customer replies "1" = confirm, "2" = cancel -> order is tagged in Shopify.
+//
+// Env vars (never commit real values — set them in Render / GitHub Secrets):
+//   PORT, WHATSAPP_TOKEN, WHATSAPP_PHONE_NUMBER_ID, WHATSAPP_TEMPLATE_NAME,
+//   WHATSAPP_TEMPLATE_LANGUAGE, VERIFY_TOKEN,
+//   SHOPIFY_STORE_URL (e.g. gmf390-vv.myshopify.com),
+//   SHOPIFY_ADMIN_TOKEN, SHOPIFY_WEBHOOK_SECRET
+const express = require("express");
+const crypto = require("crypto");
+
+const app = express();
+const PORT = process.env.PORT || 3000;
+const GRAPH = "https://graph.facebook.com/v21.0";
+
+// Keep the last order per phone in memory so a "1" / "2" reply can be matched.
+// For production, move this to a small database/file — a restart clears it.
+const seenOrders = new Set();
+const lastOrderByPhone = new Map();
+
+function required(name) {
+  if (!process.env[name]) console.warn(`[warn] missing env var ${name}`);
+}
+["WHATSAPP_TOKEN", "WHATSAPP_PHONE_NUMBER_ID", "VERIFY_TOKEN",
+ "SHOPIFY_STORE_URL", "SHOPIFY_ADMIN_TOKEN", "SHOPIFY_WEBHOOK_SECRET"]
+  .forEach(required);
+
+function normalizePkPhone(raw) {
+  if (!raw) return null;
+  let d = String(raw).replace(/\D/g, "");
+  if (d.startsWith("00")) d = d.slice(2);
+  if (d.startsWith("0")) d = "92" + d.slice(1); // 03xx -> 92 3xx
+  if (d.length === 10 && d.startsWith("3")) d = "92" + d;
+  return d.length >= 11 && d.startsWith("92") ? d : null;
+}
+
+function verifyShopifyHmac(req) {
+  const secret = process.env.SHOPIFY_WEBHOOK_SECRET || "";
+  const hmac = req.get("X-Shopify-Hmac-Sha256") || "";
+  const digest = crypto.createHmac("sha256", secret).update(req.rawBody || "").digest("base64");
+  try {
+    return crypto.timingSafeEqual(Buffer.from(digest), Buffer.from(hmac));
+  } catch { return false; }
+}
+
+async function sendWhatsAppTemplate({ to, name, orderName, items, total, currency }) {
+  const res = await fetch(`${GRAPH}/${process.env.WHATSAPP_PHONE_NUMBER_ID}/messages`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${process.env.WHATSAPP_TOKEN}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      messaging_product: "whatsapp",
+      to,
+      type: "template",
+      template: {
+        name: process.env.WHATSAPP_TEMPLATE_NAME || "order_confirmation",
+        language: { code: process.env.WHATSAPP_TEMPLATE_LANGUAGE || "ur" },
+        components: [{
+          type: "body",
+          parameters: [
+            { type: "text", text: name || "Customer" },
+            { type: "text", text: orderName },
+            { type: "text", text: items },
+            { type: "text", text: `${currency || "PKR"} ${total}` },
+          ],
+        }],
+      },
+    }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(`WhatsApp ${res.status}: ${JSON.stringify(data)}`);
+  return data;
+}
+
+async function tagShopifyOrder(orderId, tags) {
+  const res = await fetch(
+    `https://${process.env.SHOPIFY_STORE_URL}/admin/api/2025-01/graphql.json`,
+    {
+      method: "POST",
+      headers: {
+        "X-Shopify-Access-Token": process.env.SHOPIFY_ADMIN_TOKEN,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        query: `mutation tagsAdd($id: ID!, $tags: [String!]!) {
+          tagsAdd(id: $id, tags: $tags) { userErrors { field message } } }`,
+        variables: { id: `gid://shopify/Order/${orderId}`, tags },
+      }),
+    }
+  );
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(`Shopify ${res.status}: ${JSON.stringify(data)}`);
+  return data;
+}
+
+app.use(express.json({
+  verify: (req, _res, buf) => { req.rawBody = buf; },
+}));
+
+app.get("/health", (_req, res) => res.json({ ok: true, service: "ironplay-whatsapp-bot" }));
+
+// --- Shopify: new order -------------------------------------------------
+app.post("/webhooks/shopify", async (req, res) => {
+  if (!verifyShopifyHmac(req)) {
+    console.error("[shopify] bad HMAC — check SHOPIFY_WEBHOOK_SECRET");
+    return res.status(401).send("bad signature");
+  }
+  res.status(200).send("ok"); // answer fast; Shopify retries on slow replies
+  try {
+    const order = req.body || {};
+    if (seenOrders.has(order.id)) return;
+    seenOrders.add(order.id);
+    const phone = normalizePkPhone(
+      order.phone || order.customer?.phone || order.billing_address?.phone
+    );
+    if (!phone) { console.error(`[shopify] order ${order.name}: no usable phone`); return; }
+    const items = (order.line_items || []).map((i) => i.title).slice(0, 2).join(", ");
+    const name = order.customer?.first_name || order.billing_address?.first_name || "Customer";
+    lastOrderByPhone.set(phone, { id: order.id, name: order.name });
+    const result = await sendWhatsAppTemplate({
+      to: phone, name, orderName: order.name, items,
+      total: order.total_price, currency: order.currency || "PKR",
+    });
+    console.log(`[whatsapp] sent to ${phone} for order ${order.name}`, result.messages?.[0]?.id);
+    await tagShopifyOrder(order.id, ["whatsapp-sent"]);
+  } catch (e) { console.error("[shopify] failed:", e.message); }
+});
+
+// --- WhatsApp: verify + incoming replies --------------------------------
+app.get("/webhooks/whatsapp", (req, res) => {
+  const mode = req.query["hub.mode"];
+  const token = req.query["hub.verify_token"];
+  const challenge = req.query["hub.challenge"];
+  if (mode === "subscribe" && token === process.env.VERIFY_TOKEN) return res.status(200).send(challenge);
+  return res.sendStatus(403);
+});
+
+app.post("/webhooks/whatsapp", async (req, res) => {
+  res.status(200).send("ok");
+  try {
+    for (const entry of req.body?.entry || []) {
+      for (const change of entry.changes || []) {
+        for (const msg of change.value?.messages || []) {
+          const from = normalizePkPhone(msg.from);
+          const text = (msg.text?.body || "").trim();
+          if (!from || !/^[12]/.test(text)) continue;
+          const order = lastOrderByPhone.get(from);
+          if (!order) { console.log(`[whatsapp] reply ${text} from ${from}: no recent order`); continue; }
+          const confirmed = text.startsWith("1");
+          await tagShopifyOrder(order.id, [
+            confirmed ? "whatsapp-confirmed" : "whatsapp-cancelled",
+          ]);
+          console.log(`[whatsapp] order ${order.name} ${confirmed ? "CONFIRMED" : "CANCELLED"} by ${from}`);
+        }
+      }
+    }
+  } catch (e) { console.error("[whatsapp] failed:", e.message); }
+});
+
+app.listen(PORT, () => console.log(`ironplay-whatsapp-bot listening on ${PORT}`));
