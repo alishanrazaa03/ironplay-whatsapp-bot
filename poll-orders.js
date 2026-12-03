@@ -2,7 +2,7 @@
 // Finds orders created in the last 15 minutes without a "whatsapp-sent" tag,
 // sends the same utility template, then tags them. Shares env vars with server.js.
 // Usage: node poll-orders.js   (needs the same env vars as server.js)
-const GRAPH = "https://graph.facebook.com/v21.0";
+const GRAPH = "https://graph.facebook.com/v25.0";
 
 function normalizePkPhone(raw) {
   if (!raw) return null;
@@ -60,7 +60,7 @@ async function main() {
     const phone = normalizePkPhone(o.phone || o.customer?.phone);
     if (!phone) continue;
     const items = o.lineItems.edges.map((e) => e.node.title).join(", ");
-    await fetch(`${GRAPH}/${process.env.WHATSAPP_PHONE_NUMBER_ID}/messages`, {
+    const waRes = await fetch(`${GRAPH}/${process.env.WHATSAPP_PHONE_NUMBER_ID}/messages`, {
       method: "POST",
       headers: {
         Authorization: `Bearer ${process.env.WHATSAPP_TOKEN}`,
@@ -80,6 +80,12 @@ async function main() {
         },
       }),
     });
+    // Only tag whatsapp-sent if Meta actually accepted the message —
+    // otherwise the order stays untagged and the next poll retries it.
+    if (!waRes.ok) {
+      console.error("whatsapp send failed for", o.name, waRes.status, await waRes.text().catch(() => ""));
+      continue;
+    }
     const id = o.id.split("/").pop();
     await shopify(
       `mutation($id: ID!, $tags: [String!]!) { tagsAdd(id: $id, tags: $tags) { userErrors { message } } }`,

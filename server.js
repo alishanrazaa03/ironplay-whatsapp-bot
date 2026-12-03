@@ -18,7 +18,7 @@ const crypto = require("crypto");
 
 const app = express();
 const PORT = process.env.PORT || 3000;
-const GRAPH = "https://graph.facebook.com/v21.0";
+const GRAPH = "https://graph.facebook.com/v25.0";
 
 // Keep the last order per phone in memory so a "1" / "2" reply can be matched.
 // For production, move this to a small database/file — a restart clears it.
@@ -158,6 +158,29 @@ async function findRecentOrderByPhone(phone) {
   return null;
 }
 
+// Duplicate-send guard: Vercel serverless forgets the in-memory seenOrders
+// set on every cold start, and Shopify retries webhooks — so before sending,
+// check the order's real tags in Shopify and skip if whatsapp-sent is there.
+async function orderAlreadySent(orderId) {
+  const token = await getShopifyToken();
+  const res = await fetch(
+    `https://${process.env.SHOPIFY_STORE_URL}/admin/api/2025-01/graphql.json`,
+    {
+      method: "POST",
+      headers: {
+        "X-Shopify-Access-Token": token,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        query: `query($id: ID!) { order(id: $id) { tags } }`,
+        variables: { id: `gid://shopify/Order/${orderId}` },
+      }),
+    }
+  );
+  const data = await res.json().catch(() => ({}));
+  return (data?.data?.order?.tags || []).includes("whatsapp-sent");
+}
+
 app.use(express.json({
   verify: (req, _res, buf) => { req.rawBody = buf; },
 }));
@@ -175,6 +198,11 @@ app.post("/webhooks/shopify", async (req, res) => {
     const order = req.body || {};
     if (seenOrders.has(order.id)) return;
     seenOrders.add(order.id);
+    // Skip if this order was already sent (webhook retry / cold start).
+    if (await orderAlreadySent(order.id)) {
+      console.log(`[shopify] order ${order.name}: already whatsapp-sent, skipping`);
+      return;
+    }
     const phone = normalizePkPhone(
       order.phone || order.customer?.phone || order.billing_address?.phone
     );

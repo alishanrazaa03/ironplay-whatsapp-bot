@@ -17,7 +17,9 @@ services:
         sync: false
       - key: SHOPIFY_STORE_URL
         value: gmf390-vv.myshopify.com
-      - key: SHOPIFY_ADMIN_TOKEN
+      - key: SHOPIFY_CLIENT_ID
+        sync: false
+      - key: SHOPIFY_CLIENT_SECRET
         sync: false
       - key: SHOPIFY_WEBHOOK_SECRET
         sync: false
