@@ -142,7 +142,7 @@ async function findRecentOrderByPhone(phone) {
         "Content-Type": "application/json",
       },
       body: JSON.stringify({
-        query: `query { orders(first: 20, sortKey: CREATED_AT, reverse: true) {
+        query: `query { orders(first: 200, sortKey: CREATED_AT, reverse: true) {
           edges { node { id name tags phone customer { phone } billingAddress { phone } } } } }`,
       }),
     }
