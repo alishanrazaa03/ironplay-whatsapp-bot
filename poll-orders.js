@@ -51,13 +51,14 @@ async function main() {
   const data = await shopify(
     `query($q: String!) { orders(first: 20, query: $q) {
       edges { node { id name totalPriceSet { shopMoney { amount currencyCode } }
-        customer { firstName phone } phone
+        customer { firstName defaultPhoneNumber { phoneNumber } } phone
+        billingAddress { phone } shippingAddress { phone }
         lineItems(first: 2) { edges { node { title } } } tags } } } }`,
     { q: `created_at:>=${since} -tag:whatsapp-sent` }
   );
   for (const edge of data.orders.edges) {
     const o = edge.node;
-    const phone = normalizePkPhone(o.phone || o.customer?.phone);
+    const phone = normalizePkPhone(o.phone || o.customer?.defaultPhoneNumber?.phoneNumber || o.billingAddress?.phone || o.shippingAddress?.phone);
     if (!phone) continue;
     const items = o.lineItems.edges.map((e) => e.node.title).join(", ");
     const waRes = await fetch(`${GRAPH}/${process.env.WHATSAPP_PHONE_NUMBER_ID}/messages`, {

@@ -143,14 +143,14 @@ async function findRecentOrderByPhone(phone) {
       },
       body: JSON.stringify({
         query: `query { orders(first: 200, sortKey: CREATED_AT, reverse: true) {
-          edges { node { id name tags phone customer { phone } billingAddress { phone } } } } }`,
+          edges { node { id name tags phone customer { defaultPhoneNumber { phoneNumber } } billingAddress { phone } shippingAddress { phone } } } } }`,
       }),
     }
   );
   const data = await res.json().catch(() => ({}));
   for (const edge of data?.data?.orders?.edges || []) {
     const n = edge.node || {};
-    const phones = [n.phone, n.customer?.phone, n.billingAddress?.phone]
+    const phones = [n.phone, n.customer?.defaultPhoneNumber?.phoneNumber, n.billingAddress?.phone, n.shippingAddress?.phone]
       .map((p) => normalizePkPhone(p)).filter(Boolean);
     if (!phones.includes(phone)) continue;
     return { id: String(n.id).split("/").pop(), name: n.name, tags: n.tags || [] };
@@ -193,20 +193,25 @@ app.post("/webhooks/shopify", async (req, res) => {
     console.error("[shopify] bad HMAC — check SHOPIFY_WEBHOOK_SECRET");
     return res.status(401).send("bad signature");
   }
-  res.status(200).send("ok"); // answer fast; Shopify retries on slow replies
+  // NOTE: do the work BEFORE answering. On Vercel serverless the function
+  // freezes the moment the response is sent, so the old code (res.send
+  // first, work after) silently did nothing — the webhook returned 200
+  // with zero outgoing requests and no WhatsApp was ever sent.
   try {
     const order = req.body || {};
-    if (seenOrders.has(order.id)) return;
+    console.log(`[shopify] webhook received for order ${order.name || order.id}`);
+    if (seenOrders.has(order.id)) { res.status(200).send("ok"); return; }
     seenOrders.add(order.id);
     // Skip if this order was already sent (webhook retry / cold start).
     if (await orderAlreadySent(order.id)) {
       console.log(`[shopify] order ${order.name}: already whatsapp-sent, skipping`);
+      res.status(200).send("ok");
       return;
     }
     const phone = normalizePkPhone(
-      order.phone || order.customer?.phone || order.billing_address?.phone
+      order.phone || order.customer?.phone || order.billing_address?.phone || order.shipping_address?.phone
     );
-    if (!phone) { console.error(`[shopify] order ${order.name}: no usable phone`); return; }
+    if (!phone) { console.error(`[shopify] order ${order.name}: no usable phone`); res.status(200).send("ok"); return; }
     const items = (order.line_items || []).map((i) => i.title).slice(0, 2).join(", ");
     const name = order.customer?.first_name || order.billing_address?.first_name || "Customer";
     lastOrderByPhone.set(phone, { id: order.id, name: order.name });
@@ -217,6 +222,7 @@ app.post("/webhooks/shopify", async (req, res) => {
     console.log(`[whatsapp] sent to ${phone} for order ${order.name}`, result.messages?.[0]?.id);
     await tagShopifyOrder(order.id, ["whatsapp-sent"]);
   } catch (e) { console.error("[shopify] failed:", e.message); }
+  res.status(200).send("ok");
 });
 
 // --- WhatsApp: verify + incoming replies --------------------------------
@@ -236,7 +242,8 @@ app.get("/webhooks/whatsapp", (req, res) => {
 });
 
 app.post("/webhooks/whatsapp", async (req, res) => {
-  res.status(200).send("ok");
+  // Same serverless rule as the Shopify handler: answer AFTER the work,
+  // otherwise Vercel freezes the function and the reply is never tagged.
   try {
     for (const entry of req.body?.entry || []) {
       for (const change of entry.changes || []) {
@@ -274,6 +281,7 @@ app.post("/webhooks/whatsapp", async (req, res) => {
       }
     }
   } catch (e) { console.error("[whatsapp] failed:", e.message); }
+  res.status(200).send("ok");
 });
 
 if (require.main === module) {
