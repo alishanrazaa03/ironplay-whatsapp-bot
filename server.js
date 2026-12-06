@@ -125,6 +125,39 @@ async function tagShopifyOrder(orderId, tags) {
   return data;
 }
 
+// Save the customer's raw reply text on the order (Shopify metafield) so
+// the inbox can show the actual chat, not just the tag. Best-effort: a
+// metafield failure must never break tagging.
+async function saveReplyMetafield(orderId, text) {
+  const token = await getShopifyToken();
+  const res = await fetch(
+    `https://${process.env.SHOPIFY_STORE_URL}/admin/api/2025-01/graphql.json`,
+    {
+      method: "POST",
+      headers: {
+        "X-Shopify-Access-Token": token,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        query: `mutation metafieldsSet($metafields: [MetafieldsSetInput!]!) {
+          metafieldsSet(metafields: $metafields) {
+            userErrors { field message } } }`,
+        variables: { metafields: [{
+          ownerId: `gid://shopify/Order/${orderId}`,
+          namespace: "ironplay_whatsapp",
+          key: "last_reply",
+          type: "json",
+          value: JSON.stringify({ text, at: new Date().toISOString() }),
+        }] },
+      }),
+    }
+  );
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || (data?.data?.metafieldsSet?.userErrors || []).length) {
+    throw new Error(`metafield ${res.status}: ${JSON.stringify(data)}`);
+  }
+}
+
 // Tags are ADD-ONLY: tagsAdd never removes or replaces existing tags, so
 // whatsapp-sent / whatsapp-confirmed / whatsapp-cancelled stay on the order
 // permanently unless someone removes them by hand in Shopify Admin.
@@ -211,6 +244,7 @@ async function fetchRecentOrdersForInbox() {
             customer { firstName lastName defaultPhoneNumber { phoneNumber } }
             billingAddress { firstName lastName phone }
             shippingAddress { phone }
+            metafield(namespace: "ironplay_whatsapp", key: "last_reply") { value }
             lineItems(first: 3) { edges { node { title quantity } } } } } } }`,
       }),
     }
@@ -233,6 +267,41 @@ app.get("/inbox", async (req, res) => {
   }
   try {
     const orders = await fetchRecentOrdersForInbox();
+    const orderParam = String(req.query.order || "").replace(/^#/, "");
+    if (orderParam) {
+      const o = orders.find((x) => String(x.name || "").replace(/^#/, "") === orderParam);
+      const back = `/inbox?key=${encodeURIComponent(key)}`;
+      if (!o) return res.status(404).send(`Order #${escapeHtml(orderParam)} not found in the last 50 orders. <a href="${back}">Back to inbox</a>`);
+      const [label, color, bg] = inboxStatus(o.tags || []);
+      const name = [o.customer?.firstName, o.customer?.lastName].filter(Boolean).join(" ")
+        || [o.billingAddress?.firstName, o.billingAddress?.lastName].filter(Boolean).join(" ") || "Customer";
+      const phone = o.phone || o.customer?.defaultPhoneNumber?.phoneNumber
+        || o.billingAddress?.phone || o.shippingAddress?.phone || "—";
+      const items = (o.lineItems?.edges || []).map((e) => `${e.node.title} x ${e.node.quantity}`).join(", ") || "—";
+      const sm = o.totalPriceSet?.shopMoney;
+      const total = sm ? `${sm.currencyCode} ${sm.amount}` : "—";
+      const when = new Date(o.createdAt).toLocaleString("en-GB", { timeZone: "Asia/Karachi", day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
+      const outgoing = `Assalamualaikum ${name}, Iron Play se aapka order ${o.name} mila hai — ${items}, ${total}, Cash on Delivery. Confirm karne ke liye 1 likhein, cancel ke liye 2 likhein.`;
+      let reply = null;
+      try { reply = JSON.parse(o.metafield?.value || "null"); } catch { reply = null; }
+      const replyAt = reply?.at ? new Date(reply.at).toLocaleString("en-GB", { timeZone: "Asia/Karachi", day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }) : "";
+      const replyLower = String(reply?.text || "").toLowerCase();
+      const replyMeans = replyLower === "1" || replyLower.startsWith("yes") ? " → Confirmed"
+        : replyLower === "2" || replyLower.startsWith("no") ? " → Cancelled" : "";
+      const incoming = reply
+        ? `<div style="background:#fff;border:1px solid #e5e5e5;border-radius:12px;padding:12px;margin:10px 0;max-width:85%;"><b>Customer</b><div>${escapeHtml(reply.text)}</div><div style="color:#888;font-size:12px;margin-top:4px;">${escapeHtml(replyAt)}${escapeHtml(replyMeans)}</div></div>`
+        : `<div style="background:#fff;border:1px solid #e5e5e5;border-radius:12px;padding:12px;margin:10px 0;max-width:85%;color:#777;">No reply yet — customer hasn't replied.</div>`;
+      const threadHtml = `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="refresh" content="60"><title>Order ${escapeHtml(o.name)} — Iron Play Inbox</title></head>
+      <body style="margin:0;font-family:system-ui,sans-serif;background:#f4f6f8;color:#111;">
+        <div style="background:#0b1e33;color:#fff;padding:16px;"><a href="${back}" style="color:#9ecbff;">← Back to inbox</a><div style="margin-top:6px;"><b style="font-size:19px;">${escapeHtml(o.name)}</b> <span style="background:${bg};color:${color};font-weight:700;font-size:13px;padding:4px 10px;border-radius:20px;">${label}</span></div><div style="opacity:.8;font-size:13px;margin-top:2px;">${escapeHtml(name)} · ${escapeHtml(phone)} · ${escapeHtml(total)} · ${escapeHtml(when)}</div></div>
+        <div style="padding:14px;max-width:640px;margin:0 auto;">
+          <div style="background:#dcf8c6;border-radius:12px;padding:12px;margin:10px 0 10px auto;max-width:85%;"><b>Iron Play</b><div>${escapeHtml(outgoing)}</div><div style="margin-top:6px;"><span style="background:#1f8fff;color:#fff;padding:3px 10px;border-radius:16px;font-size:13px;">Yes</span> <span style="background:#e5484d;color:#fff;padding:3px 10px;border-radius:16px;font-size:13px;">No</span></div></div>
+          ${incoming}
+          <p style="color:#555;font-size:13px;">Replies appear here once Meta starts delivering them to the bot. Until the app is fully Live, new orders will stay on “Sent — waiting reply”.</p>
+        </div>
+      </body></html>`;
+      return res.status(200).send(threadHtml);
+    }
     let confirmed = 0, cancelled = 0, waiting = 0, notSent = 0;
     const cards = orders.map((o) => {
       const tags = o.tags || [];
@@ -251,7 +320,7 @@ app.get("/inbox", async (req, res) => {
       const when = new Date(o.createdAt).toLocaleString("en-GB", { timeZone: "Asia/Karachi", day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
       return `<div style="background:#fff;border:1px solid #e5e5e5;border-radius:12px;padding:14px;margin:10px 0;">
         <div style="display:flex;justify-content:space-between;align-items:center;">
-          <b style="font-size:17px;">${escapeHtml(o.name)}</b>
+          <a href="/inbox?key=${encodeURIComponent(key)}&order=${encodeURIComponent(o.name)}" style="color:#0b1e33;text-decoration:none;"><b style="font-size:17px;">${escapeHtml(o.name)}</b></a>
           <span style="background:${bg};color:${color};font-weight:700;font-size:13px;padding:4px 10px;border-radius:20px;">${label}</span>
         </div>
         <div style="margin-top:6px;">${escapeHtml(name)} · ${escapeHtml(phone)}</div>
@@ -369,6 +438,8 @@ app.post("/webhooks/whatsapp", async (req, res) => {
           await tagShopifyOrder(order.id, [
             confirmed ? "whatsapp-confirmed" : "whatsapp-cancelled",
           ]);
+          try { await saveReplyMetafield(order.id, text); }
+          catch (e) { console.error("[whatsapp] metafield failed:", e.message); }
           console.log(`[whatsapp] order ${order.name} ${confirmed ? "CONFIRMED" : "CANCELLED"} by ${from}`);
         }
       }
