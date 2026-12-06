@@ -52,7 +52,7 @@ async function main() {
     `query($q: String!) { orders(first: 20, query: $q) {
       edges { node { id name totalPriceSet { shopMoney { amount currencyCode } }
         customer { firstName defaultPhoneNumber { phoneNumber } } phone
-        billingAddress { phone } shippingAddress { phone }
+        billingAddress { firstName phone } shippingAddress { firstName phone }
         lineItems(first: 2) { edges { node { title } } } tags } } } }`,
     { q: `created_at:>=${since} -tag:whatsapp-sent` }
   );
@@ -73,7 +73,7 @@ async function main() {
           name: process.env.WHATSAPP_TEMPLATE_NAME || "order_confirmation",
           language: { code: process.env.WHATSAPP_TEMPLATE_LANGUAGE || "ur" },
           components: [{ type: "body", parameters: [
-            { type: "text", text: o.customer?.firstName || "Customer" },
+            { type: "text", text: o.customer?.firstName || o.billingAddress?.firstName || o.shippingAddress?.firstName || "Customer" },
             { type: "text", text: o.name },
             { type: "text", text: items },
             { type: "text", text: `${o.totalPriceSet.shopMoney.currencyCode} ${o.totalPriceSet.shopMoney.amount}` },
