@@ -207,7 +207,7 @@ async function fetchRecentOrdersForInbox() {
       body: JSON.stringify({
         query: `query { orders(first: 50, sortKey: CREATED_AT, reverse: true) {
           edges { node { id name createdAt tags phone
-            totalPrice { amount currencyCode }
+            totalPriceSet { shopMoney { amount currencyCode } }
             customer { firstName lastName defaultPhoneNumber { phoneNumber } }
             billingAddress { firstName lastName phone }
             shippingAddress { phone }
@@ -246,7 +246,8 @@ app.get("/inbox", async (req, res) => {
       const phone = o.phone || o.customer?.defaultPhoneNumber?.phoneNumber
         || o.billingAddress?.phone || o.shippingAddress?.phone || "—";
       const items = (o.lineItems?.edges || []).map((e) => `${e.node.title} x ${e.node.quantity}`).join(", ") || "—";
-      const total = o.totalPrice ? `${o.totalPrice.currencyCode} ${o.totalPrice.amount}` : "—";
+      const sm = o.totalPriceSet?.shopMoney;
+      const total = sm ? `${sm.currencyCode} ${sm.amount}` : "—";
       const when = new Date(o.createdAt).toLocaleString("en-GB", { timeZone: "Asia/Karachi", day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
       return `<div style="background:#fff;border:1px solid #e5e5e5;border-radius:12px;padding:14px;margin:10px 0;">
         <div style="display:flex;justify-content:space-between;align-items:center;">
