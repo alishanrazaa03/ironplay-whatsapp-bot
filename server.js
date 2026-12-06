@@ -187,6 +187,98 @@ app.use(express.json({
 
 app.get("/health", (_req, res) => res.json({ ok: true, service: "ironplay-whatsapp-bot" }));
 
+// --- Inbox: see every order's WhatsApp confirmation status -------------
+// Business Suite Inbox can't show Cloud API chats, so the bot serves its
+// own inbox page at GET /inbox?key=<VERIFY_TOKEN>. It lists the 50 most
+// recent Shopify orders with their whatsapp tags (sent / confirmed /
+// cancelled / waiting). Read-only; the key keeps customer phones private.
+function escapeHtml(s) {
+  return String(s ?? "").replace(/[&<>"']/g, (c) =>
+    ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+
+async function fetchRecentOrdersForInbox() {
+  const token = await getShopifyToken();
+  const res = await fetch(
+    `https://${process.env.SHOPIFY_STORE_URL}/admin/api/2025-01/graphql.json`,
+    {
+      method: "POST",
+      headers: { "X-Shopify-Access-Token": token, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        query: `query { orders(first: 50, sortKey: CREATED_AT, reverse: true) {
+          edges { node { id name createdAt tags phone
+            totalPrice { amount currencyCode }
+            customer { firstName lastName defaultPhoneNumber { phoneNumber } }
+            billingAddress { firstName lastName phone }
+            shippingAddress { phone }
+            lineItems(first: 3) { edges { node { title quantity } } } } } } }`,
+      }),
+    }
+  );
+  const data = await res.json().catch(() => ({}));
+  return (data?.data?.orders?.edges || []).map((e) => e.node);
+}
+
+function inboxStatus(tags) {
+  if ((tags || []).includes("whatsapp-cancelled")) return ["Cancelled", "#e5484d", "#fdecec"];
+  if ((tags || []).includes("whatsapp-confirmed")) return ["Confirmed", "#1a7f37", "#e6f4ea"];
+  if ((tags || []).includes("whatsapp-sent")) return ["Sent — waiting reply", "#b25e09", "#fff4e0"];
+  return ["Not sent", "#666", "#f0f0f0"];
+}
+
+app.get("/inbox", async (req, res) => {
+  const key = process.env.VERIFY_TOKEN || "";
+  if (!key || req.query.key !== key) {
+    return res.status(401).send("Unauthorized — open the inbox with your private link (with ?key=...).");
+  }
+  try {
+    const orders = await fetchRecentOrdersForInbox();
+    let confirmed = 0, cancelled = 0, waiting = 0, notSent = 0;
+    const cards = orders.map((o) => {
+      const tags = o.tags || [];
+      const [label, color, bg] = inboxStatus(tags);
+      if (label === "Confirmed") confirmed++;
+      else if (label === "Cancelled") cancelled++;
+      else if (label.startsWith("Sent")) waiting++;
+      else notSent++;
+      const name = [o.customer?.firstName, o.customer?.lastName].filter(Boolean).join(" ")
+        || [o.billingAddress?.firstName, o.billingAddress?.lastName].filter(Boolean).join(" ") || "Customer";
+      const phone = o.phone || o.customer?.defaultPhoneNumber?.phoneNumber
+        || o.billingAddress?.phone || o.shippingAddress?.phone || "—";
+      const items = (o.lineItems?.edges || []).map((e) => `${e.node.title} x ${e.node.quantity}`).join(", ") || "—";
+      const total = o.totalPrice ? `${o.totalPrice.currencyCode} ${o.totalPrice.amount}` : "—";
+      const when = new Date(o.createdAt).toLocaleString("en-GB", { timeZone: "Asia/Karachi", day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
+      return `<div style="background:#fff;border:1px solid #e5e5e5;border-radius:12px;padding:14px;margin:10px 0;">
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <b style="font-size:17px;">${escapeHtml(o.name)}</b>
+          <span style="background:${bg};color:${color};font-weight:700;font-size:13px;padding:4px 10px;border-radius:20px;">${label}</span>
+        </div>
+        <div style="margin-top:6px;">${escapeHtml(name)} · ${escapeHtml(phone)}</div>
+        <div style="color:#555;">${escapeHtml(items)}</div>
+        <div style="color:#555;">${escapeHtml(total)} · ${escapeHtml(when)}</div>
+      </div>`;
+    }).join("");
+    const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="refresh" content="60"><title>Iron Play — WhatsApp Inbox</title></head>
+    <body style="margin:0;font-family:system-ui,sans-serif;background:#f4f6f8;color:#111;">
+      <div style="background:#0b1e33;color:#fff;padding:16px;"><b style="font-size:19px;">Iron Play — WhatsApp Inbox</b><div style="opacity:.8;font-size:13px;margin-top:2px;">Order confirmations · auto-refreshes every minute</div></div>
+      <div style="padding:14px;max-width:640px;margin:0 auto;">
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <span style="background:#e6f4ea;padding:6px 12px;border-radius:20px;font-weight:700;">Confirmed: ${confirmed}</span>
+          <span style="background:#fdecec;padding:6px 12px;border-radius:20px;font-weight:700;">Cancelled: ${cancelled}</span>
+          <span style="background:#fff4e0;padding:6px 12px;border-radius:20px;font-weight:700;">Waiting: ${waiting}</span>
+          <span style="background:#eee;padding:6px 12px;border-radius:20px;font-weight:700;">Not sent: ${notSent}</span>
+        </div>
+        <p style="color:#555;font-size:13px;">Replies only appear here once Meta starts delivering them to the bot. Until the app is fully Live, new orders will stay on “Sent — waiting reply”.</p>
+        ${cards || "<p>No orders yet.</p>"}
+      </div>
+    </body></html>`;
+    res.status(200).send(html);
+  } catch (e) {
+    console.error("[inbox] failed:", e.message);
+    res.status(500).send("Inbox failed to load — check the bot logs.");
+  }
+});
+
 // --- Shopify: new order -------------------------------------------------
 app.post("/webhooks/shopify", async (req, res) => {
   if (!verifyShopifyHmac(req)) {
