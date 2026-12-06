@@ -47,10 +47,6 @@ async function shopify(query, variables) {
 }
 
 async function main() {
-  // PAUSED 2026-12-06 by Ali: send nothing until the Meta app goes Live
-  // (in dev mode customer replies cannot reach the bot, so sending wastes
-  // the ~Rs 4.20/message cost). Remove this return to resume.
-  return;
   const since = new Date(Date.now() - 15 * 60 * 1000).toISOString();
   const data = await shopify(
     `query($q: String!) { orders(first: 20, query: $q) {
