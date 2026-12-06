@@ -47,6 +47,12 @@ async function shopify(query, variables) {
 }
 
 async function main() {
+  // PAUSED 2026-12-06 at Ali's request (Meta app in Development mode — incoming
+  // replies don't arrive; stop the ~Rs 4.20/message cost until Live mode).
+  // The workflow still runs every 10 min but sends nothing.
+  // To resume: delete this return.
+  console.log("bot paused — skipping poll");
+  return;
   const since = new Date(Date.now() - 15 * 60 * 1000).toISOString();
   const data = await shopify(
     `query($q: String!) { orders(first: 20, query: $q) {
