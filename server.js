@@ -72,7 +72,12 @@ function verifyShopifyHmac(req) {
   } catch { return false; }
 }
 
+const BOT_PAUSED = true; // Ali, 2026-12-07: stop all WhatsApp sends.
 async function sendWhatsAppTemplate({ to, name, orderName, items, total, currency }) {
+  if (BOT_PAUSED) {
+    console.log("[whatsapp] bot paused — message not sent", orderName);
+    return { messages: [] };
+  }
   const res = await fetch(`${GRAPH}/${process.env.WHATSAPP_PHONE_NUMBER_ID}/messages`, {
     method: "POST",
     headers: {
@@ -351,6 +356,7 @@ app.get("/inbox", async (req, res) => {
 
 // --- Shopify: new order -------------------------------------------------
 app.post("/webhooks/shopify", async (req, res) => {
+  if (BOT_PAUSED) return res.status(200).send("bot paused");
   if (!verifyShopifyHmac(req)) {
     console.error("[shopify] bad HMAC — check SHOPIFY_WEBHOOK_SECRET");
     return res.status(401).send("bad signature");
